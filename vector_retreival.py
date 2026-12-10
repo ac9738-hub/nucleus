@@ -963,6 +963,7 @@ def reconstruct_problem(data):
         data.get("answer", "None"),
         data.get("assignmentNodeIds", []) or []
     )
+    node.courseid = str(data.get("courseid") or "")
     node.embedded = vectorize_embedded(data.get("embedded", {}))
     return node
 

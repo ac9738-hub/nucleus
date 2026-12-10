@@ -211,8 +211,24 @@ def resolve_course_meta(course_id: str, graph: dict) -> dict:
     }
 
 
+def _course_ids_from_graph(graph: dict) -> set[str]:
+    course_ids: set[str] = set()
+    for key in ('files', 'syllabi', 'learningBlocks', 'moduleOrderHints'):
+        values = graph.get(key) or {}
+        if isinstance(values, dict):
+            course_ids.update(str(course_id) for course_id in values.keys() if str(course_id).strip())
+    for collection in ('concepts', 'events'):
+        for item in graph.get(collection) or []:
+            if not isinstance(item, dict):
+                continue
+            course_id = str(item.get('courseid') or '').strip()
+            if course_id:
+                course_ids.add(course_id)
+    return course_ids
+
+
 def list_courses(graph, teachable_only=False):
-    course_ids = set((graph.get('files') or {}).keys())
+    course_ids = _course_ids_from_graph(graph)
     rows = [resolve_course_meta(course_id, graph) for course_id in course_ids]
     rows.sort(key=lambda row: (row.get('label') or row.get('id')).casefold())
 
