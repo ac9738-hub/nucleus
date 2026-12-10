@@ -24,6 +24,26 @@ def test_list_teachable_courses_fixture():
     assert 'demo' in ids
 
 
+def test_list_teachable_courses_includes_concept_only_graph():
+    from canvas_parser.synapse_teaching import list_courses
+
+    graph = {
+        'files': {},
+        'concepts': [
+            {
+                'courseid': 'concept-only',
+                'conceptid': 'c1',
+                'name': 'Only parsed concept',
+                'description': 'A teachable topic extracted from non-file Canvas content.',
+                'details': [],
+            },
+        ],
+    }
+
+    courses = list_courses(graph, teachable_only=True)
+    assert [row['id'] for row in courses] == ['concept-only']
+
+
 def test_curriculum_max_lessons_fixture():
     payload = run_cli('curriculum', '--course-id', 'demo', '--max-lessons', '2')
     lessons = payload.get('lessons') or []

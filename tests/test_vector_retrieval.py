@@ -351,6 +351,27 @@ def test_enrich_catalog_entry_from_graph():
     assert "CHM201" in entry["keyword_name"]
 
 
+def test_reconstruct_problem_preserves_course_bucket():
+    import vector_retreival as vr
+
+    problem = vr.reconstruct_problem({
+        "courseid": "course-123",
+        "name": "Practice problem",
+        "problemid": "p1",
+    })
+    buckets = vr.build_course_buckets({
+        "concepts": [],
+        "problems": [problem],
+        "events": [],
+        "syllabi": {},
+        "files": {},
+    })
+
+    assert getattr(problem, "courseid") == "course-123"
+    assert [entry[0] for entry in buckets["course-123"]] == ["problem"]
+    assert "__global__" not in buckets
+
+
 def test_format_problem_steps():
     steps = _format_problem_steps([
         "Set up the characteristic polynomial",
