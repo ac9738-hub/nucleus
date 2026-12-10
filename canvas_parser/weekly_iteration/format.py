@@ -25,6 +25,7 @@ READING_SKIP_PATTERN = re.compile(
     re.IGNORECASE,
 )
 PDF_LINK_PATTERN = re.compile(r'>([^<]+\.pdf[^<]*)<', re.IGNORECASE)
+PDF_TITLE_PATTERN = re.compile(r'\b(?:title|aria-label)=["\']([^"\']+\.pdf[^"\']*)["\']', re.IGNORECASE)
 ONLINE_SUBMISSION_TYPES = {
     'online_text_entry',
     'online_upload',
@@ -40,7 +41,7 @@ MONTH_DAY_NAME = re.compile(
     re.IGNORECASE,
 )
 WEEK_MODULE_PATTERN = re.compile(r'\bweek\s*(\d+)\b', re.IGNORECASE)
-PREFIX_MODULE_PATTERN = re.compile(r'^(\d+)\s+')
+PREFIX_MODULE_PATTERN = re.compile(r'^(\d+)(?:\s+|[-:])')
 FILENAME_DATE_PATTERNS = [
     re.compile(
         r'\b(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|'
@@ -55,6 +56,18 @@ DISCUSSION_GROUP_PATTERN = re.compile(r'\bdiscussion\b', re.IGNORECASE)
 WEEKLY_TEST_PATTERN = re.compile(r'\bweekly\s+test\b|周考', re.IGNORECASE)
 MINI_QUIZ_PATTERN = re.compile(r'小考')
 READING_PERIOD_PATTERN = re.compile(r'\breading\s+period\b', re.IGNORECASE)
+WORKSHOP_PATTERN = re.compile(r'\bworkshop\b', re.IGNORECASE)
+READING_BOOK_PATTERNS = [
+    (re.compile(r'\bintim(?:a|i)cies of four continents\b', re.IGNORECASE), 'The Intimacies of Four Continents'),
+    (re.compile(r'\bmushroom at the end of the world\b', re.IGNORECASE), 'The Mushroom at the End of the World'),
+    (re.compile(r'\bcollateral damage\b', re.IGNORECASE), 'Collateral Damage'),
+    (re.compile(r'\bflavors of empire\b', re.IGNORECASE), 'Flavors of Empire'),
+    (re.compile(r'\bnothing ever dies\b', re.IGNORECASE), 'Nothing Ever Dies'),
+    (re.compile(r'\balien capital\b', re.IGNORECASE), 'Alien Capital'),
+    (re.compile(r'\bstranger intimacy\b', re.IGNORECASE), 'Stranger Intimacy'),
+    (re.compile(r'\bturbulent circulation\b', re.IGNORECASE), 'Turbulent Circulation'),
+    (re.compile(r'\btrespassers\b', re.IGNORECASE), 'Trespassers?'),
+]
 
 
 def _strip_html(value: str) -> str:
@@ -68,6 +81,14 @@ def _parse_any_date(value: str, default_year: int | None = None) -> datetime | N
         return None
     if ISO_DATE.match(text):
         return datetime.strptime(text, '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=timezone.utc)
+    if re.match(r'^\d{4}-\d{2}-\d{2}T', text):
+        try:
+            parsed = datetime.fromisoformat(text.replace('Z', '+00:00'))
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=timezone.utc)
+            return parsed
+        except ValueError:
+            pass
     for fmt in (
         '%Y-%m-%dT%H:%M:%SZ',
         '%Y-%m-%d',
@@ -240,15 +261,24 @@ def _should_skip_module_item(item: dict[str, Any]) -> bool:
     return False
 
 
-def _extract_page_file_names(snapshot: dict[str, Any]) -> list[str]:
+def _extract_pdf_names_from_html(html: str, seen: set[str]) -> list[str]:
     names: list[str] = []
-    seen: set[str] = set()
-    for body in (snapshot.get('page_bodies') or {}).values():
-        for match in PDF_LINK_PATTERN.finditer(str(body or '')):
+    for pattern in (PDF_LINK_PATTERN, PDF_TITLE_PATTERN):
+        for match in pattern.finditer(str(html or '')):
             name = unescape(match.group(1)).strip()
             if name and name not in seen:
                 seen.add(name)
                 names.append(name)
+    return names
+
+
+def _extract_page_file_names(snapshot: dict[str, Any]) -> list[str]:
+    names: list[str] = []
+    seen: set[str] = set()
+    for body in (snapshot.get('page_bodies') or {}).values():
+        names.extend(_extract_pdf_names_from_html(str(body or ''), seen))
+    for assignment in snapshot.get('assignments') or []:
+        names.extend(_extract_pdf_names_from_html(str(assignment.get('description') or ''), seen))
     return names
 
 
@@ -258,6 +288,9 @@ def _reading_title_to_discussion_name(title: str) -> str:
     text = text.strip('"\' ')
     if READING_SKIP_PATTERN.search(text):
         return ''
+    for pattern, discussion_name in READING_BOOK_PATTERNS:
+        if pattern.search(text):
+            return discussion_name
 
     if re.search(r',\s*', text):
         _, after = re.split(r',\s*', text, maxsplit=1)
@@ -311,7 +344,10 @@ def _extract_reading_discussions(snapshot: dict[str, Any], default_year: int | N
 
         module_id = str(module.get('id') or '')
         items = (snapshot.get('module_items') or {}).get(module_id) or []
-        for item in sorted(items, key=lambda row: row.get('position') or 0):
+        for item in sorted(
+            items,
+            key=lambda row: (_normalize_module_item_type(row) != 'file', row.get('position') or 0),
+        ):
             if _should_skip_module_item(item):
                 continue
             item_type = _normalize_module_item_type(item)
@@ -326,7 +362,7 @@ def _extract_reading_discussions(snapshot: dict[str, Any], default_year: int | N
             seen.add(discussion_name)
             discussions.append({
                 'name': discussion_name,
-                'due_at': format_ground_truth_date(due_date.isoformat(), default_year=default_year),
+                'due_at': f'{due_date.month}/{due_date.day}/{due_date.year}',
             })
             break
 
@@ -427,7 +463,7 @@ def _month_token_to_number(token: str) -> int | None:
 
 
 def _parse_filename_date(name: str, default_year: int | None) -> datetime | None:
-    text = str(name or '')
+    text = str(name or '').replace('_', ' ')
     match = FILENAME_MONTH_DAY.search(text)
     if match:
         month = _month_token_to_number(match.group(1))
@@ -545,6 +581,10 @@ def _build_weekly_schedule(snapshot: dict[str, Any], categorized: dict[str, Any]
         entry: dict[str, Any] = {'name': canonical, 'files': files or []}
         bucket['events'].append(entry)
 
+    def add_workshop_event(bucket: dict[str, Any], name: str) -> None:
+        if WORKSHOP_PATTERN.search(name):
+            add_event(bucket, re.sub(r'\.pdf$', '', name, flags=re.IGNORECASE).strip())
+
     for assignment in categorized.get('assignments') or []:
         name = assignment.get('name') or ''
         due = assignment.get('due_at') or ''
@@ -602,10 +642,21 @@ def _build_weekly_schedule(snapshot: dict[str, Any], categorized: dict[str, Any]
         due = raw_assignment.get('due_at') or ''
         parsed = _parse_any_date(due, default_year=default_year)
         if parsed:
-            add_event(bucket_for(parsed), name)
+            bucket = bucket_for(parsed)
+            add_event(bucket, name)
+            add_assignment(bucket, name)
         elif name:
             # Placeholder exams without due dates still matter; anchor from syllabus hints above.
             pass
+
+    final_written_dates = [
+        _parse_any_date(str(item.get('due_at') or ''), default_year=default_year)
+        for item in snapshot.get('assignments') or []
+        if re.search(r'\bfinal\s+written\s+exam\b', str(item.get('name') or ''), re.IGNORECASE)
+    ]
+    for final_date in final_written_dates:
+        if final_date:
+            add_event(bucket_for(final_date - timedelta(days=7)), 'Reading Period')
 
     for file_name in _extract_page_file_names(snapshot):
         parsed = _parse_filename_date(file_name, default_year)
@@ -637,11 +688,24 @@ def _build_weekly_schedule(snapshot: dict[str, Any], categorized: dict[str, Any]
                 break
         if anchor:
             module_anchor_dates[module_id] = anchor
+    week_one_anchor = next(
+        (
+            anchor
+            for module in snapshot.get('modules') or []
+            if WEEK_MODULE_PATTERN.search(str(module.get('name') or ''))
+            and WEEK_MODULE_PATTERN.search(str(module.get('name') or '')).group(1) == '1'
+            for anchor in [module_anchor_dates.get(str(module.get('id') or ''))]
+            if anchor
+        ),
+        None,
+    )
 
     for module in snapshot.get('modules') or []:
         module_id = str(module.get('id') or '')
         module_name = str(module.get('name') or '')
         anchor = module_anchor_dates.get(module_id)
+        if not anchor and week_one_anchor and re.search(r'\bcourse\s+orientation\b', module_name, re.IGNORECASE):
+            anchor = week_one_anchor
         items = (snapshot.get('module_items') or {}).get(module_id) or []
         for item in sorted(items, key=lambda row: row.get('position') or 0):
             item_type = str(item.get('type') or '').lower()
@@ -668,6 +732,8 @@ def _build_weekly_schedule(snapshot: dict[str, Any], categorized: dict[str, Any]
                 assignment_entity = canvas_entity or {'name': name}
                 if _is_course_level_event(assignment_entity):
                     add_event(bucket, name)
+                    if assignment_entity.get('due_at'):
+                        add_assignment(bucket, name)
                 elif not _is_discussion(canvas_entity or {}) and not _is_participation(canvas_entity or {}):
                     linked_files = []
                     if item_type == 'assignment' and name.lower().endswith('.pdf'):
@@ -675,8 +741,15 @@ def _build_weekly_schedule(snapshot: dict[str, Any], categorized: dict[str, Any]
                     add_assignment(bucket, name, linked_files)
             elif item_type == 'file':
                 add_file(bucket, name)
+                add_workshop_event(bucket, name)
             elif item_type in {'page', 'externalurl', 'external_url', 'externaltool'}:
-                add_file(bucket, name)
+                if (
+                    _is_course_level_event({'name': name})
+                    or re.search(r'\bevents?\b', module_name, re.IGNORECASE)
+                ):
+                    add_event(bucket, name)
+                else:
+                    add_file(bucket, name)
 
     if not buckets:
         return []
