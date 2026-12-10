@@ -103,6 +103,7 @@ function readJsonFileWithRetry(filePath, attempts = 3, delayMs = 100) {
 
 let parserProc = null
 let parserAuthSignature = null
+let parserAcceptsInput = false
 let canvasSetupInProgress = null
 let parserAllPassesCompleted = false
 const parserCompletionWaiters = []
@@ -319,11 +320,13 @@ function killParserProcess() {
   if (!parserProc || parserProc.killed) {
     parserProc = null
     parserAuthSignature = null
+    parserAcceptsInput = false
     return
   }
   parserProc.kill()
   parserProc = null
   parserAuthSignature = null
+  parserAcceptsInput = false
 }
 
 function forceFlushParserBatchQueue() {
@@ -1295,6 +1298,7 @@ function attachParserProcessHandlers(proc, rootDir, onCanvasTasks) {
   proc.on('close', () => {
     parserProc = null
     parserAuthSignature = null
+    parserAcceptsInput = false
   })
 }
 
@@ -1312,14 +1316,21 @@ function getParserProcess(authState, rootDir, onCanvasTasks, options = {}) {
     parserProc.kill()
     parserProc = null
     parserAuthSignature = null
+    parserAcceptsInput = false
   }
 
-  if (parserProc && !parserProc.killed && parserAuthSignature !== authSignature) {
+  if (
+    parserProc
+    && !parserProc.killed
+    && (parserAuthSignature !== authSignature || !parserAcceptsInput)
+  ) {
     parserProc.kill()
     parserProc = null
+    parserAuthSignature = null
+    parserAcceptsInput = false
   }
 
-  if (parserProc && !parserProc.killed && parserAuthSignature === authSignature) {
+  if (parserProc && !parserProc.killed && parserAuthSignature === authSignature && parserAcceptsInput) {
     return parserProc
   }
 
@@ -1342,6 +1353,7 @@ function getParserProcess(authState, rootDir, onCanvasTasks, options = {}) {
   attachParserProcessHandlers(parserProc, rootDir, onCanvasTasks)
 
   parserAuthSignature = authSignature
+  parserAcceptsInput = true
   console.log(`[canvas] Local parser subprocess started (pid=${parserProc.pid})`)
   return parserProc
 }
@@ -1360,11 +1372,14 @@ function startLambdaParserProcess(authState, rootDir, onCanvasTasks, options = {
     parserProc.kill()
     parserProc = null
     parserAuthSignature = null
+    parserAcceptsInput = false
   }
 
   if (parserProc && !parserProc.killed && parserAuthSignature !== authSignature) {
     parserProc.kill()
     parserProc = null
+    parserAuthSignature = null
+    parserAcceptsInput = false
   }
 
   if (parserProc && !parserProc.killed && parserAuthSignature === authSignature) {
@@ -1400,6 +1415,7 @@ function startLambdaParserProcess(authState, rootDir, onCanvasTasks, options = {
   attachParserProcessHandlers(parserProc, rootDir, onCanvasTasks)
 
   parserAuthSignature = authSignature
+  parserAcceptsInput = false
   console.log(`[canvas] Lambda parser started (placement=${placement}, pid=${parserProc.pid})`)
   return parserProc
 }
@@ -2208,6 +2224,9 @@ ${html}
             }
           })
           wroteAny = true
+          if (line === 'None') {
+            parserAcceptsInput = false
+          }
         } catch (error) {
           console.error('parser stdin write threw:', error)
           return false
