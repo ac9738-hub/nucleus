@@ -36,6 +36,22 @@ const LAMBDA_PARSER_PLACEMENTS = new Set([
 const DEFAULT_PARSER_PLACEMENT = 'local_download_lambda_parse'
 const PARSER_DONE_MARKER = 'parser all passes completed__________________________________________________'
 
+function lambdaParserStatePath(rootDir) {
+  return path.join(rootDir, '.cache', 'parse_trial', 'lambda_worker.json')
+}
+
+function hasLambdaParserDeployment(rootDir) {
+  if (!rootDir) return false
+  try {
+    const statePath = lambdaParserStatePath(rootDir)
+    if (!fs.statSync(statePath).isFile()) return false
+    const state = JSON.parse(fs.readFileSync(statePath, 'utf8'))
+    return state && state.kind === 'lambda'
+  } catch (error) {
+    return false
+  }
+}
+
 // Project root, used to resolve the active theme palette for saved homepages.
 const THEME_ROOT = path.join(__dirname, '..', '..')
 
@@ -1237,16 +1253,27 @@ function makeCanvasTasksFromGraph(rootDir, allCanvasNodes) {
   return tasks
 }
 
-function resolveParserPlacement() {
-  const raw = String(process.env.PARSER_PLACEMENT || DEFAULT_PARSER_PLACEMENT).trim().toLowerCase().replace(/-/g, '_')
+function resolveParserPlacement(rootDir = null) {
+  const hasExplicitPlacement = Object.prototype.hasOwnProperty.call(process.env, 'PARSER_PLACEMENT')
+    && String(process.env.PARSER_PLACEMENT || '').trim()
+  const raw = String(hasExplicitPlacement ? process.env.PARSER_PLACEMENT : DEFAULT_PARSER_PLACEMENT).trim().toLowerCase().replace(/-/g, '_')
   if (raw === 'local_subprocess' || raw === 'parser_py' || raw === 'local') {
+    return 'local_subprocess'
+  }
+  if (!hasExplicitPlacement && LAMBDA_PARSER_PLACEMENTS.has(raw) && rootDir && !hasLambdaParserDeployment(rootDir)) {
+    console.warn('[canvas] Lambda parser is the default, but no deployment state was found; falling back to local parser subprocess.')
     return 'local_subprocess'
   }
   return raw
 }
 
-function usesLambdaParserPlacement(placement = resolveParserPlacement()) {
-  return LAMBDA_PARSER_PLACEMENTS.has(placement)
+function usesLambdaParserPlacement(rootDir = null, placement = null) {
+  const effectivePlacement = placement || (
+    typeof rootDir === 'string' && LAMBDA_PARSER_PLACEMENTS.has(rootDir)
+      ? rootDir
+      : resolveParserPlacement(rootDir)
+  )
+  return LAMBDA_PARSER_PLACEMENTS.has(effectivePlacement)
 }
 
 function attachParserProcessHandlers(proc, rootDir, onCanvasTasks) {
@@ -1354,7 +1381,7 @@ function startLambdaParserProcess(authState, rootDir, onCanvasTasks, options = {
   })
 
   const freshSync = Boolean(options.freshSync)
-  const placement = resolveParserPlacement()
+  const placement = resolveParserPlacement(rootDir)
 
   if (freshSync && parserProc && !parserProc.killed) {
     parserProc.kill()
@@ -1369,6 +1396,10 @@ function startLambdaParserProcess(authState, rootDir, onCanvasTasks, options = {
 
   if (parserProc && !parserProc.killed && parserAuthSignature === authSignature) {
     return parserProc
+  }
+
+  if (!hasLambdaParserDeployment(rootDir)) {
+    throw new Error('Lambda parser placement requires a deployed worker. Run: python scripts/setup_aws_lambda_parse.py deploy')
   }
 
   archiveLiveGraph(rootDir)
@@ -1407,7 +1438,7 @@ function startLambdaParserProcess(authState, rootDir, onCanvasTasks, options = {
 function createCanvasApi({ canvasDataPath, getAuthState, sendCanvasDataUpdate, rootDir, onCanvasTasks = () => {}, shouldBlockCanvasDiskReads = () => false }) {
   setCanvasDiskReadBlock(shouldBlockCanvasDiskReads)
   const canvasRootDir = rootDir || path.resolve(__dirname, '..', '..')
-  if (usesLambdaParserPlacement()) {
+  if (usesLambdaParserPlacement(canvasRootDir)) {
     unwireLiveGraphIfNeeded(canvasRootDir)
   }
   const envPath = path.join(canvasRootDir, '.env')
@@ -2154,7 +2185,7 @@ ${html}
       coursesresponse
     ])
     saveCanvasAuthToEnv(envPath, authState)
-    const lambdaParse = usesLambdaParserPlacement()
+    const lambdaParse = usesLambdaParserPlacement(canvasRootDir)
     const proc = lambdaParse ? null : getParserProcess(authState, canvasRootDir, onCanvasTasks, options)
     const prof = responses[0]
     const course = responses[1]
@@ -2536,6 +2567,9 @@ module.exports = {
   resolveModuleAnchorWeekMs,
   startOfWeekMs,
   buildWeeklySchedule,
+  resolveParserPlacement,
+  usesLambdaParserPlacement,
+  hasLambdaParserDeployment,
   isIgnorableCanvasFetchError,
   filterCoursesForSync,
   coursesWithWikiHomepage,
