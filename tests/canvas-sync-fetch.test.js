@@ -2,11 +2,17 @@
 
 const test = require('node:test')
 const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const os = require('node:os')
+const path = require('node:path')
 const {
   isIgnorableCanvasFetchError,
   filterCoursesForSync,
   coursesWithWikiHomepage,
-  extractSyllabiFromCourses
+  extractSyllabiFromCourses,
+  resolveParserPlacement,
+  usesLambdaParserPlacement,
+  hasLambdaParserDeployment
 } = require('../app/canvas/api')
 
 test('isIgnorableCanvasFetchError treats 403/404 as expected access denials', () => {
@@ -57,4 +63,34 @@ test('extractSyllabiFromCourses uses syllabus_body from course list', () => {
   assert.equal(Object.keys(buckets).length, 1)
   assert.equal(buckets[10].name, 'Bio')
   assert.match(buckets[10].syllabus_text, /Welcome/)
+})
+
+test('default parser placement falls back to local parser when Lambda is not deployed', () => {
+  const previousPlacement = process.env.PARSER_PLACEMENT
+  delete process.env.PARSER_PLACEMENT
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nucleus-parser-placement-'))
+  try {
+    assert.equal(hasLambdaParserDeployment(root), false)
+    assert.equal(resolveParserPlacement(root), 'local_subprocess')
+    assert.equal(usesLambdaParserPlacement(root), false)
+
+    const stateDir = path.join(root, '.cache', 'parse_trial')
+    fs.mkdirSync(stateDir, { recursive: true })
+    fs.writeFileSync(path.join(stateDir, 'lambda_worker.json'), '{"kind":"lambda","function_name":"worker"}', 'utf8')
+    assert.equal(hasLambdaParserDeployment(root), true)
+    assert.equal(resolveParserPlacement(root), 'local_download_lambda_parse')
+    assert.equal(usesLambdaParserPlacement(root), true)
+
+    process.env.PARSER_PLACEMENT = 'local_download_lambda_parse'
+    fs.rmSync(path.join(root, '.cache'), { recursive: true, force: true })
+    assert.equal(resolveParserPlacement(root), 'local_download_lambda_parse')
+    assert.equal(usesLambdaParserPlacement(root), true)
+  } finally {
+    if (previousPlacement === undefined) {
+      delete process.env.PARSER_PLACEMENT
+    } else {
+      process.env.PARSER_PLACEMENT = previousPlacement
+    }
+    fs.rmSync(root, { recursive: true, force: true })
+  }
 })
